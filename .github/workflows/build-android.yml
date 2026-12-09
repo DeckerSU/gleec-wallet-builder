@@ -316,7 +316,7 @@ jobs:
         WEB_LOG=$(mktemp "$RUNNER_TEMP/gleec-web.XXXXXXXX")
         trap 'rm -f "$WEB_LOG"' EXIT
         set +e
-        flutter build web --no-pub 2>&1 | tee "$WEB_LOG"
+        flutter build web --no-pub --csp --no-web-resources-cdn 2>&1 | tee "$WEB_LOG"
         RESULTS=("${PIPESTATUS[@]}")
         set -e
         test "${RESULTS[1]}" -eq 0
@@ -325,7 +325,7 @@ jobs:
              grep -Fq 'Transformer package: komodo_wallet_build_transformer' "$WEB_LOG"; then
             echo 'Transformer updated coin assets; running the required second web build.'
             echo 'Web asset generation required one retry after the transformer updated coin assets.' >> "$GITHUB_STEP_SUMMARY"
-            flutter build web --no-pub
+            flutter build web --no-pub --csp --no-web-resources-cdn
           else
             exit "${RESULTS[0]}"
           fi
@@ -343,7 +343,8 @@ jobs:
         PY
         # Flutter prepares wrapper/local.properties for both APK and AAB without compiling.
         flutter build apk --config-only --release --no-pub --build-number="$BUILD_NUMBER" \
-          --target-platform android-arm,android-arm64
+          --target-platform android-arm,android-arm64 \
+          --dart-define=WALLET_EXISTING_PASSKEY_ENABLED=true
         test -x android/gradlew
         test -s android/gradle/wrapper/gradle-wrapper.jar
         git diff --exit-code -- android/gradle/wrapper/gradle-wrapper.properties
@@ -507,6 +508,7 @@ jobs:
       run: |
         SHORT_SHA=$(git rev-parse --short=7 HEAD)
         ARGS=(
+          "--dart-define=WALLET_EXISTING_PASSKEY_ENABLED=true"
           "--dart-define=COMMIT_HASH=$SHORT_SHA"
           "--dart-define=BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%MZ')"
         )

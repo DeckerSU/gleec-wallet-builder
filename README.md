@@ -3,6 +3,11 @@
 CI builder for [GLEECBTC/gleec-wallet](https://github.com/GLEECBTC/gleec-wallet)
 desktop releases (Linux, Windows and macOS) and Android packages.
 
+All web asset builds use `--csp --no-web-resources-cdn`. Windows builds include
+`--dart-define=GLEEC_WINDOWS_EXECUTABLE_KDF=true`; Android and macOS builds include
+`--dart-define=WALLET_EXISTING_PASSKEY_ENABLED=true`. There is currently no iOS
+build workflow in this repository.
+
 ## Workflow: `Build Gleec Wallet Android`
 
 Separate manual workflow on the existing `self-hosted`, `macOS`, `ARM64` runner.
@@ -251,7 +256,7 @@ Manually triggered (`workflow_dispatch`), **repo owner only** (enforced via
    secret (`git apply -v`).
 3. Installs Flutter 3.50.2 + platform toolchains (GTK/ninja/clang on Linux,
    MSBuild + Windows SDK 26100 on `windows-2022`).
-4. `flutter pub get --enforce-lockfile`, then `flutter build web --no-pub`
+4. `flutter pub get --enforce-lockfile`, then `flutter build web --no-pub --csp --no-web-resources-cdn`
    first — required so the build transformer downloads and registers coin
    icons, config files, and KDF assets.
 5. `flutter build <platform> --no-pub --release` with `--dart-define`s taken

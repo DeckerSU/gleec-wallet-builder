@@ -144,7 +144,7 @@ jobs:
         env:
           GITHUB_API_PUBLIC_READONLY_TOKEN: ${{ secrets.GH_API_PUBLIC_READONLY_TOKEN || github.token }}
         run: |
-          if ! flutter build web --no-pub -v; then
+          if ! flutter build web --no-pub --csp --no-web-resources-cdn -v; then
             echo "::warning::flutter build web failed — ignoring, assets are expected to be fetched already"
           fi
 
@@ -163,6 +163,10 @@ jobs:
             --dart-define=COMMIT_HASH=${{ steps.vars.outputs.short_sha }}
             --dart-define=BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%MZ')
           )
+
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            ARGS+=(--dart-define=GLEEC_WINDOWS_EXECUTABLE_KDF=true)
+          fi
 
           if [ -n "$FEEDBACK_API_KEY" ] && [ -n "$FEEDBACK_PRODUCTION_URL" ]; then
             ARGS+=(--dart-define=FEEDBACK_API_KEY=$FEEDBACK_API_KEY)
