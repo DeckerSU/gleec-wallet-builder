@@ -63,9 +63,9 @@ jobs:
     env:
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
-      FLUTTER_VERSION: 3.41.4
-      FLUTTER_ARCHIVE_SHA256: 16984a0dae1f13c7b3e05b973913a939144b7e9e3aa6439fa3382599a6326f8c
-      FLUTTER_REVISION: ff37bef603469fb030f2b72995ab929ccfc227f0
+      FLUTTER_VERSION: 3.50.2
+      FLUTTER_ARCHIVE_SHA256: b68ccf5b6632f71ab0c8c7071e9e5017880933a311c164a51c7d03719f7d9578
+      FLUTTER_REVISION: 7ba05ddf9b7af365a5d690bd7c42718d74a17a75
       WALLET_DIR: ${{ github.workspace }}/wallet-android-${{ github.run_id }}-${{ github.run_attempt }}
       BUILD_NUMBER: ${{ inputs.build_number }}
       ARTIFACT_TYPE: ${{ inputs.artifact_type }}

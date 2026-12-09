@@ -25,7 +25,7 @@ Matomo site `3` for debug and `2` for release (unless overridden by the existing
 Matomo secrets). Android does not use the macOS `production` flavor.
 
 Stages are cumulative. `toolchain` installs Temurin Java 17 for Apple Silicon,
-Flutter 3.41.4, Android SDK 35/36, Build Tools 35/36, NDK 27.0/28.2 and CMake 3.22.1.
+Flutter 3.50.2, Android SDK 35/36, Build Tools 35/36, NDK 27.0/28.2 and CMake 3.22.1.
 Java, Flutter and command-line tools are downloaded directly from their official
 archives with pinned SHA-256 checksums, without third-party setup actions.
 The repository owner has authorized Android SDK license acceptance.
@@ -106,7 +106,7 @@ Available `stage` inputs:
 - `diagnostics` (default): inventory installed tools and the runner's GUI session.
   Missing tools are reported without failing the inventory. No checkout or signing
   secrets are used.
-- `toolchain`: install Flutter 3.41.4 for arm64, download macOS/web artifacts,
+- `toolchain`: install Flutter 3.50.2 for arm64, download macOS/web artifacts,
   and require full Xcode with completed first launch and CocoaPods 1.16.2.
 - `source`: run the toolchain checks, check out the wallet's requested `ref`,
   verify pinned recursive submodules, apply `FIREBASE_PATCH`, and backport the
@@ -249,7 +249,7 @@ Manually triggered (`workflow_dispatch`), **repo owner only** (enforced via
    checks out the requested `ref`.
 2. Applies the Firebase production config patch from the `FIREBASE_PATCH`
    secret (`git apply -v`).
-3. Installs Flutter 3.41.4 + platform toolchains (GTK/ninja/clang on Linux,
+3. Installs Flutter 3.50.2 + platform toolchains (GTK/ninja/clang on Linux,
    MSBuild + Windows SDK 26100 on `windows-2022`).
 4. `flutter pub get --enforce-lockfile`, then `flutter build web --no-pub`
    first — required so the build transformer downloads and registers coin

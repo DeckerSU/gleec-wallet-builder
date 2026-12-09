@@ -27,7 +27,7 @@ concurrency:
 
 env:
   WALLET_REPO: GLEECBTC/gleec-wallet
-  FLUTTER_VERSION: "3.41.4"
+  FLUTTER_VERSION: "3.50.2"
 
 jobs:
   build_desktop:
