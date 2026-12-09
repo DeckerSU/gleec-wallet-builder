@@ -278,6 +278,28 @@ jobs:
         test -s android/app/google-services.json
         test -s lib/firebase_options.dart
         echo 'Firebase patch applied successfully (contents omitted).' >> "$GITHUB_STEP_SUMMARY"
+    - name: Apply AGP 9.3.2 lint fix when using 9.3.1
+      if: contains(fromJSON('["source","prepare","signing","build","publish"]'), inputs.stage)
+      working-directory: ${{ env.WALLET_DIR }}
+      run: |
+        python3 <<'PY'
+        import os, re
+        from pathlib import Path
+        path = Path('android/settings.gradle')
+        settings = path.read_text() if path.is_file() else ''
+        agp = re.search(r'(?m)^\s*id\s+[\'"]com\.android\.application[\'"]\s+version\s+[\'"]([^\'"]+)[\'"]', settings)
+        # AGP 9.3.1 lint crashes on JDK 17 in List.removeLast().
+        # Change only that version in the isolated checkout; otherwise skip.
+        if agp and agp.group(1) == '9.3.1':
+            path.write_text(settings[:agp.start(1)] + '9.3.2' + settings[agp.end(1):])
+            status = 'CI override: AGP 9.3.1 -> 9.3.2 for the JDK 17 lint fix.'
+        else:
+            version = agp.group(1) if agp else 'not detected'
+            status = f'AGP lint fix skipped (AGP {version}); no changes made.'
+        print(status)
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write(f'\n{status}\n')
+        PY
     - name: Check Android project configuration
       if: contains(fromJSON('["source","prepare","signing","build","publish"]'), inputs.stage)
       working-directory: ${{ env.WALLET_DIR }}
@@ -294,15 +316,6 @@ jobs:
         # Versions belong to the wallet; Flutter/Gradle validate compatibility.
         agp = re.search(r'id\s+[\'"]com\.android\.application[\'"]\s+version\s+[\'"]([0-9.]+)[\'"]', settings)
         agp_version = agp.group(1) if agp else 'see Gradle build output'
-        # Temporary workaround: AGP 9.3.1 lint crashes on JDK 17 in List.removeLast().
-        # AGP 9.3.2 fixes it; update only the isolated checkout, leaving other versions alone.
-        agp_override = ''
-        if agp_version == '9.3.1':
-            settings = settings[:agp.start(1)] + '9.3.2' + settings[agp.end(1):]
-            Path('android/settings.gradle').write_text(settings)
-            agp_version = '9.3.2'
-            agp_override = 'CI override: AGP 9.3.1 -> 9.3.2 for the JDK 17 lint fix.'
-            print(agp_override)
         wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties').read_text()
         gradle = re.search(r'gradle-([0-9.]+)-(?:bin|all)\.zip', wrapper)
         gradle_version = gradle.group(1) if gradle else 'see Gradle wrapper output'
@@ -319,8 +332,6 @@ jobs:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write('\nAndroid: min SDK 28; compile/target SDK 36; NDK 28.2.13676358.\n')
             summary.write(f'\n{versions} Compatibility is checked by Flutter/Gradle.\n')
-            if agp_override:
-                summary.write(f'\n{agp_override}\n')
             summary.write('\ngleecInternalTesting=false; gleecUnsignedRelease=false. Final package must use com.gleec.gleecdex.\n')
         PY
     - name: Fetch locked Flutter packages

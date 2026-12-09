@@ -53,10 +53,11 @@ compatibility checks. The workflow does not require an exact AGP version or a
 literal `applicationId` declaration. SDK/NDK checks still match the installed
 components; the final package's application ID is verified after compilation.
 
-Temporary exception: if the wallet specifies AGP `9.3.1`, CI changes it to `9.3.2`
-in the isolated checkout to fix the JDK 17 lint crash in `List.removeLast()`.
-Other AGP versions are left unchanged. The override and effective version are
-recorded in the build log and summary; the wallet repository is not modified.
+The separate `Apply AGP 9.3.2 lint fix when using 9.3.1` step changes AGP `9.3.1`
+to `9.3.2` in the isolated checkout to fix the JDK 17 lint crash in `List.removeLast()`.
+For any other version, or if no literal AGP version is detected, this step succeeds
+without changes. The result is recorded in the build log and summary; the wallet
+repository is not modified.
 
 `signing` reads these secrets from the `android-signing` environment, restricted
 to `main`:
