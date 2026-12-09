@@ -41,12 +41,17 @@ left intact. Some Google tools require Rosetta, which is already available on
 this runner.
 
 `source` verifies recursive gitlinks, applies `FIREBASE_PATCH` and checks Android
-SDK/application settings. `prepare` fetches locked Dart packages, builds web
+SDK/NDK settings and the Firebase application ID. It explicitly sets the Gradle
+properties `gleecInternalTesting=false` and `gleecUnsignedRelease=false` in the
+isolated checkout. `prepare` fetches locked Dart packages, builds web
 assets, checks both Android KDF static libraries against their provenance, and
 generates Android build configuration with `flutter build apk --config-only`
 (also for subsequent AAB builds), and verifies the Gradle wrapper without
-changing its source-pinned version/checksum. Toolchain pins target wallet `0.9.7`; changed source
-SDK/AGP requirements cause an explicit failure for review.
+changing its source-pinned version/checksum. AGP and Gradle versions come from
+the wallet project and are reported in the build summary; Flutter/Gradle perform
+compatibility checks. The workflow does not require an exact AGP version or a
+literal `applicationId` declaration. SDK/NDK checks still match the installed
+components; the final package's application ID is verified after compilation.
 
 `signing` reads these secrets from the `android-signing` environment, restricted
 to `main`:
@@ -58,11 +63,14 @@ to `main`:
 - `ANDROID_KEYSTORE_TYPE` (`JKS` or `PKCS12`, matching the keystore)
 
 The workflow verifies both passwords and a signing operation with the private
-key. A separate step patches only the isolated wallet checkout: the known
-`signingConfigs.debug` release configuration becomes `signingConfigs.ciRelease`,
-with keystore settings read from environment variables. Unexpected signing
-configurations fail for review; no signing passwords are written into Gradle
-source. Gradle's `validateSigningRelease` must succeed before compilation.
+key. A separate step writes a temporary `android/key.properties` in the isolated
+wallet checkout, using the project's existing release-signing support (as in
+`release-0.11.0`). Java's `Properties.store` preserves special characters in
+credentials and paths; the file is readable and writable only by its owner.
+The workflow does not patch `build.gradle`. Older refs must provide compatible
+`key.properties` signing support. Gradle's `validateSigningRelease` must succeed
+before compilation. The properties file is removed with the isolated checkout
+by the cleanup step, including after a build failure.
 
 `build` creates the selected format for `armeabi-v7a` and `arm64-v8a`. It verifies
 the signature against the supplied keystore certificate, application ID
@@ -90,7 +98,7 @@ Example (signed build artifact, without GitHub publication):
 
 ```bash
 gh workflow run build-android.yml --repo DeckerSU/gleec-wallet-builder --ref main \
-  -f stage=build -f ref=0.9.7 -f build_type=debug \
+  -f stage=build -f ref=release-0.11.0 -f build_type=debug \
   -f artifact_type=appbundle -f build_number=16
 ```
 

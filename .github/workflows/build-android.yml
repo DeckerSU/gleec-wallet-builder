@@ -288,17 +288,29 @@ jobs:
         app = Path('android/app/build.gradle').read_text()
         settings = Path('android/settings.gradle').read_text()
         expected = [r'compileSdk\s+36\b', r'targetSdkVersion\s+36\b', r'minSdkVersion\s+28\b',
-                    r'ndkVersion\s*=\s*"28\.2\.13676358"', r'applicationId\s+"com\.gleec\.gleecdex"']
+                    r'ndkVersion\s*=\s*"28\.2\.13676358"']
         if not all(re.search(pattern, app) for pattern in expected):
-            raise SystemExit('Android SDK/application settings changed; review toolchain pins for this ref')
-        if not re.search(r'id "com.android.application" version "8\.11\.1"', settings):
-            raise SystemExit('Android Gradle plugin changed; review toolchain compatibility')
+            raise SystemExit('Android SDK/NDK settings changed; review installed toolchain components for this ref')
+        # Versions belong to the wallet; Flutter/Gradle validate compatibility.
+        agp = re.search(r'id\s+[\'"]com\.android\.application[\'"]\s+version\s+[\'"]([0-9.]+)[\'"]', settings)
+        agp_version = agp.group(1) if agp else 'see Gradle build output'
+        wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties').read_text()
+        gradle = re.search(r'gradle-([0-9.]+)-(?:bin|all)\.zip', wrapper)
+        gradle_version = gradle.group(1) if gradle else 'see Gradle wrapper output'
         firebase = json.loads(Path('android/app/google-services.json').read_text())
         packages = {client['client_info']['android_client_info']['package_name'] for client in firebase['client']}
         if 'com.gleec.gleecdex' not in packages:
             raise SystemExit('Firebase config has no matching Android application ID')
+        # These are Gradle project properties, not Dart defines. The checkout and
+        # GRADLE_USER_HOME are isolated; trailing values override source defaults.
+        with Path('android/gradle.properties').open('a') as properties:
+            properties.write('\n# CI distribution signing and application ID\ngleecInternalTesting=false\ngleecUnsignedRelease=false\n')
+        versions = f'Wallet toolchain: AGP {agp_version}; Gradle {gradle_version}.'
+        print(versions)
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            summary.write('\nAndroid: com.gleec.gleecdex; min SDK 28; compile/target SDK 36; AGP 8.11.1; NDK 28.2.13676358.\n')
+            summary.write('\nAndroid: min SDK 28; compile/target SDK 36; NDK 28.2.13676358.\n')
+            summary.write(f'\n{versions} Compatibility is checked by Flutter/Gradle.\n')
+            summary.write('\ngleecInternalTesting=false; gleecUnsignedRelease=false. Final package must use com.gleec.gleecdex.\n')
         PY
     - name: Fetch locked Flutter packages
       if: contains(fromJSON('["prepare","signing","build","publish"]'), inputs.stage)
@@ -443,48 +455,51 @@ jobs:
         }
         JAVA
         java "$ANDROID_RUN_DIR/SigningProbe.java"
-    - name: Patch Android release signing in the isolated source
+    - name: Write temporary Android release signing properties
       if: contains(fromJSON('["signing","build","publish"]'), inputs.stage)
       working-directory: ${{ env.WALLET_DIR }}
-      run: |
-        python3 <<'PY'
-        from pathlib import Path
-        path = Path('android/app/build.gradle')
-        content = path.read_text()
-        old = 'signingConfig signingConfigs.debug'
-        new = 'signingConfig signingConfigs.ciRelease'
-        config = '''
-            // CI signing: values are supplied only by the Android signing environment.
-            signingConfigs {
-                ciRelease {
-                    storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
-                    storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                    keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                    keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-                    storeType System.getenv("ANDROID_KEYSTORE_TYPE")
-                }
-            }
-        '''
-        if config in content and content.count(new) == 1 and old not in content:
-            print('CI release signing patch is already present')
-        elif content.count(old) == 1 and content.count('android {') == 1 and 'signingConfigs {' not in content and new not in content:
-            content = content.replace('android {', 'android {' + config, 1).replace(old, new, 1)
-            content = content.replace('            // TODO: Add your own signing config for the release build.\n', '')
-            content = content.replace('            // Signing with the debug keys for now, so `flutter run --release` works.\n', '')
-            path.write_text(content)
-            print('Android release now uses ciRelease signing from environment variables')
-        else:
-            raise SystemExit('Unrecognized Android signing configuration; review the source before applying the CI patch')
-        PY
-    - name: Validate Gradle release signing configuration
-      if: contains(fromJSON('["signing","build","publish"]'), inputs.stage)
-      working-directory: ${{ env.WALLET_DIR }}/android
-      timeout-minutes: 25
       env:
         ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        ANDROID_KEYSTORE_TYPE: ${{ secrets.ANDROID_KEYSTORE_TYPE }}
+      run: |
+        umask 077
+        # Use Java's serializer to preserve spaces, backslashes and Unicode in
+        # passwords and paths exactly as Properties.load in the wallet expects.
+        cat > "$ANDROID_RUN_DIR/WriteSigningProperties.java" <<'JAVA'
+        import java.nio.file.*;
+        import java.util.Properties;
+        class WriteSigningProperties {
+            public static void main(String[] args) throws Exception {
+                var properties = new Properties();
+                String[][] fields = {
+                    {"storeFile", "ANDROID_KEYSTORE_PATH"},
+                    {"storePassword", "ANDROID_KEYSTORE_PASSWORD"},
+                    {"keyAlias", "ANDROID_KEY_ALIAS"},
+                    {"keyPassword", "ANDROID_KEY_PASSWORD"}
+                };
+                for (var field : fields) {
+                    String value = System.getenv(field[1]);
+                    if (value == null || value.isBlank())
+                        throw new IllegalStateException("Missing signing setting: " + field[1]);
+                    properties.setProperty(field[0], value);
+                }
+                if (!Files.isRegularFile(Path.of(properties.getProperty("storeFile"))))
+                    throw new IllegalStateException("Signing keystore does not exist");
+                // Do not overwrite or follow a pre-existing key.properties file.
+                try (var output = Files.newOutputStream(Path.of("android/key.properties"),
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                    properties.store(output, "Temporary CI release signing");
+                }
+            }
+        }
+        JAVA
+        java "$ANDROID_RUN_DIR/WriteSigningProperties.java"
+        echo 'Temporary android/key.properties created (contents omitted).' >> "$GITHUB_STEP_SUMMARY"
+    - name: Validate Gradle release signing configuration
+      if: contains(fromJSON('["signing","build","publish"]'), inputs.stage)
+      working-directory: ${{ env.WALLET_DIR }}/android
+      timeout-minutes: 25
       run: |
         ./gradlew --no-daemon :app:validateSigningRelease
     - name: Build signed Android package
@@ -501,10 +516,6 @@ jobs:
         MATOMO_SITE_ID: ${{ inputs.build_type == 'release' && (secrets.MATOMO_SITE_ID_RELEASE || '2') || (secrets.MATOMO_SITE_ID_DEBUG
           || '3') }}
         BUILD_TYPE: ${{ inputs.build_type }}
-        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        ANDROID_KEYSTORE_TYPE: ${{ secrets.ANDROID_KEYSTORE_TYPE }}
       run: |
         SHORT_SHA=$(git rev-parse --short=7 HEAD)
         ARGS=(
