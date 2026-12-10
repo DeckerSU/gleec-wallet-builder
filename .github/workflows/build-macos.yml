@@ -494,6 +494,14 @@ jobs:
             fi
           fi
 
+      - name: Prepare macOS KDF for Swift Package Manager
+        if: inputs.stage == 'prepare' || contains(fromJSON('["signing","build","notarize","dmg","publish"]'), inputs.stage)
+        working-directory: ${{ env.WALLET_DIR }}
+        env:
+          GITHUB_API_PUBLIC_READONLY_TOKEN: ${{ secrets.GH_API_PUBLIC_READONLY_TOKEN || github.token }}
+        run: |
+          dart run komodo_defi_framework:prepare_apple_kdf macos
+
       - name: Verify macOS KDF and generated assets
         if: inputs.stage == 'prepare' || contains(fromJSON('["signing","build","notarize","dmg","publish"]'), inputs.stage)
         working-directory: ${{ env.WALLET_DIR }}
@@ -502,6 +510,7 @@ jobs:
           import hashlib
           import json
           import os
+          import plistlib
           import subprocess
           from pathlib import Path
           from urllib.parse import unquote, urljoin, urlparse
@@ -528,17 +537,31 @@ jobs:
           architectures = subprocess.check_output(['lipo', str(kdf), '-archs'], text=True).strip()
           subprocess.run(['otool', '-L', str(kdf)], check=True)
           checksum = hashlib.sha256(kdf.read_bytes()).hexdigest()
-          dylib = root / 'macos/lib/libkdflib.dylib'
-          if dylib.exists():
-              subprocess.run(['lipo', str(dylib), '-verify_arch', 'arm64'], check=True)
+          dylib = kdf.parent / 'libkdflib.dylib'
+          if not dylib.is_file() or not dylib.stat().st_size:
+              raise SystemExit('Missing macOS KDF native library')
+          subprocess.run(['lipo', str(dylib), '-verify_arch', 'arm64'], check=True)
+          xcframework = root / 'macos/komodo_defi_framework/KdfMacOS.xcframework'
+          with (xcframework / 'Info.plist').open('rb') as info:
+              libraries = plistlib.load(info)['AvailableLibraries']
+          slices = [item for item in libraries if item.get('SupportedPlatform') == 'macos'
+                    and not item.get('SupportedPlatformVariant')
+                    and 'arm64' in item.get('SupportedArchitectures', [])]
+          if not slices:
+              raise SystemExit('KdfMacOS.xcframework has no macOS arm64 library')
+          for item in slices:
+              binary = (xcframework / item['LibraryIdentifier'] / item['LibraryPath']).resolve()
+              if not binary.is_relative_to(xcframework.resolve()) or not binary.is_file() or not binary.stat().st_size:
+                  raise SystemExit('Missing or invalid KDF XCFramework binary')
+              subprocess.run(['lipo', str(binary), '-verify_arch', 'arm64'], check=True)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write('\n### Prepared macOS assets\n\n')
               summary.write(f"KDF commit: `{config['api']['api_commit_hash']}`\n\n")
               summary.write(f'KDF architectures: `{architectures}`\n\n')
               summary.write(f'KDF executable SHA-256: `{checksum}`\n\n')
               summary.write(f"Coins commit after generation: `{config['coins']['bundled_coins_repo_commit']}`\n\n")
-              summary.write('Required coin configs and icons are present; macOS KDF supports arm64.\n')
-          print('macOS KDF architecture and generated coin assets verified.')
+              summary.write('Required coin configs and icons are present; the KDF executable, native library and SwiftPM XCFramework support arm64.\n')
+          print('macOS KDF executable, native library, SwiftPM XCFramework and generated coin assets verified.')
           PY
 
       - name: Install signing identity in a temporary keychain

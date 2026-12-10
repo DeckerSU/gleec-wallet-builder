@@ -151,8 +151,12 @@ Available `stage` inputs:
   verify pinned recursive submodules and apply `FIREBASE_PATCH`. The isolated
   checkout is removed after the run. `build_type` defaults to `debug`.
 - `prepare`: run the source checks, fetch locked Flutter packages, install Pods,
-  build web assets, and verify generated coin assets and the macOS KDF executable's
-  arm64 support. Dependency version/source changes fail the run; checksum-only
+  build web assets, then run `dart run komodo_defi_framework:prepare_apple_kdf macos`
+  to prepare the binary XCFramework before Xcode resolves SwiftPM dependencies.
+  Verify generated coin assets and arm64 support in the KDF executable, native
+  library and `KdfMacOS.xcframework`. The native library is required at the
+  configured macOS artifact destination (`macos/bin/libkdflib.dylib` for the
+  current SDK). Dependency version/source changes fail the run; checksum-only
   changes for local Flutter plugin podspecs are recorded and allowed after Dart
   packages have passed `pub get --enforce-lockfile`.
   CocoaPods CDN downloads currently run with concurrency limited to one to
