@@ -8,6 +8,26 @@ All web asset builds use `--csp --no-web-resources-cdn`. Windows builds include
 `--dart-define=WALLET_EXISTING_PASSKEY_ENABLED=true`. There is currently no iOS
 build workflow in this repository.
 
+## Release tags shared by all platforms
+
+`build_type` selects the release prefix; the name of the source branch does not.
+
+| Wallet `ref` | `build_type=debug` | `build_type=release` |
+|---|---|---|
+| Branch at commit `c355d9a…`, or that commit SHA | `debug_c355d9a` | `release_c355d9a` |
+| Git tag `0.11.0` | `debug_0.11.0` | `release_0.11.0` |
+
+Debug builds create GitHub prereleases; release builds create regular releases.
+For a combined release, resolve the wallet branch to one full commit SHA and pass
+that same SHA and `build_type` to every workflow. Alternatively, use the same
+wallet Git tag for every platform. Do not mix tag and SHA refs when expecting the
+same release name. A moving branch may resolve to different commits across runs.
+
+Desktop publishes after both Linux and Windows succeed. Android and macOS attach
+their verified packages to the matching release only with `stage=publish`;
+`stage=build` does not publish to GitHub Releases. Each publisher preserves other
+platforms' assets and existing release notes.
+
 ## Workflow: `Build Gleec Wallet Android`
 
 Separate manual workflow on the existing `self-hosted`, `macOS`, `ARM64` runner.
@@ -275,7 +295,30 @@ Manually triggered (`workflow_dispatch`), **repo owner only** (enforced via
    commit.
 7. On success of **both** platforms, creates a GitHub release in this repo
    tagged `debug_<id>` or `release_<id>` (debug builds are marked
-   *pre-release*) and attaches the archives.
+   *pre-release*) and attaches the archives, SHA-256 files and JSON provenance.
+
+Each platform uploads a separate artifact named `desktop-<platform>-<run_id>`.
+The publication job reads identifiers from the JSON manifests, avoiding GitHub's
+secret filtering of cross-job outputs. It requires matching full wallet and SDK
+commits, workflow revision, source ref, release identifier and build type for
+Linux and Windows, and validates archive checksums before publishing. Empty
+identifiers, conflicting provenance and damaged packages stop publication.
+Published archives are downloaded again to verify their checksums.
+
+An existing release must record the same full wallet SHA and have the expected
+prerelease status. Its notes and non-desktop assets are preserved. Legacy releases
+with missing commit provenance require repair before this publisher can add files.
+If only publication fails, **Re-run failed jobs** can reuse the retained artifacts
+without rebuilding (retention: 5 days).
+
+Local publication checks (requires Python 3 and PyYAML):
+
+```bash
+python3 -B -m unittest discover -s tests -v
+```
+
+These tests execute the workflow's metadata and publication code with simulated
+GitHub responses; they do not upload files or modify releases.
 
 ### Required repository secrets
 

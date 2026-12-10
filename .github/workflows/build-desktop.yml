@@ -19,7 +19,7 @@ on:
         default: "debug"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ inputs.build_type }}-${{ inputs.ref }}
@@ -36,10 +36,6 @@ jobs:
     if: github.actor == github.repository_owner
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    outputs:
-      commit_sha: ${{ steps.vars.outputs.commit_sha }}
-      short_sha: ${{ steps.vars.outputs.short_sha }}
-      safe_id: ${{ steps.vars.outputs.safe_id }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,20 +79,32 @@ jobs:
       - name: Compute build identifiers
         id: vars
         shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.ref }}
+          BUILD_TYPE: ${{ inputs.build_type }}
         run: |
-          COMMIT_SHA=$(git rev-parse HEAD)
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
-          # Tag/file-name id: for a tag ref use the (sanitized) tag name,
-          # for a branch or commit ref use the 7-char commit SHA.
-          if git rev-parse -q --verify 'refs/tags/${{ inputs.ref }}' >/dev/null; then
-            SAFE_ID=$(echo '${{ inputs.ref }}' | sed 's#[/\\:*?"<>|~^[:space:]]#-#g')
-          else
-            SAFE_ID=$SHORT_SHA
-          fi
-          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          echo "short_sha=$SHORT_SHA"   >> "$GITHUB_OUTPUT"
-          echo "safe_id=$SAFE_ID"       >> "$GITHUB_OUTPUT"
-          echo "Building $COMMIT_SHA (ref: ${{ inputs.ref }}, id: $SAFE_ID)"
+          python3 <<'PYTHON'
+          import json, os, re, subprocess
+          from pathlib import Path
+          sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          short = subprocess.check_output(['git', 'rev-parse', '--short=7', 'HEAD'], text=True).strip()
+          sdk = subprocess.check_output(['git', '-C', 'sdk', 'rev-parse', 'HEAD'], text=True).strip()
+          ref = os.environ['SOURCE_REF']
+          is_tag = subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/tags/' + ref]).returncode == 0
+          safe_id = re.sub(r'[/\\:*?"<>|~^\s]', '-', ref) if is_tag else short
+          build_type = os.environ['BUILD_TYPE']
+          if build_type not in ('debug', 'release') or not safe_id:
+              raise SystemExit('Invalid build type or empty release identifier')
+          subprocess.run(['git', 'check-ref-format', 'refs/tags/' + build_type + '_' + safe_id], check=True)
+          metadata = {'source_sha': sha, 'short_sha': short, 'sdk_sha': sdk,
+                      'builder_sha': os.environ['GITHUB_SHA'], 'source_ref': ref,
+                      'is_tag': is_tag, 'safe_id': safe_id, 'build_type': build_type}
+          (Path(os.environ['RUNNER_TEMP']) / 'desktop-source.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          # Step outputs are used only within this job. Publication reads JSON artifacts.
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'commit_sha={sha}\nshort_sha={short}\nsafe_id={safe_id}\n')
+          print(f'Building {sha} (ref: {ref}, release: {build_type}_{safe_id})')
+          PYTHON
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2
@@ -196,80 +204,190 @@ jobs:
       - name: Package (linux, tar.gz)
         if: matrix.platform == 'linux'
         shell: bash
+        env:
+          BUNDLE_PATH: ${{ matrix.bundle_path }}
+          SAFE_ID: ${{ steps.vars.outputs.safe_id }}
         run: |
-          tar -C '${{ matrix.bundle_path }}' -czf \
-            'gleec_wallet_linux_${{ steps.vars.outputs.safe_id }}.tar.gz' .
+          tar -C "$BUNDLE_PATH" -czf "gleec_wallet_linux_${SAFE_ID}.tar.gz" .
 
       - name: Package (windows, zip)
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          BUNDLE_PATH: ${{ matrix.bundle_path }}
+          SAFE_ID: ${{ steps.vars.outputs.safe_id }}
         run: |
-          Compress-Archive -Path '${{ matrix.bundle_path }}\*' `
-            -DestinationPath "gleec_wallet_windows_${{ steps.vars.outputs.safe_id }}.zip"
+          Compress-Archive -Path "$env:BUNDLE_PATH\*" `
+            -DestinationPath "gleec_wallet_windows_$env:SAFE_ID.zip"
+
+      - name: Record desktop package provenance
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 <<'PYTHON'
+          import hashlib, json, os
+          from pathlib import Path
+          metadata = json.loads((Path(os.environ['RUNNER_TEMP']) / 'desktop-source.json').read_text())
+          platform = os.environ['PLATFORM']
+          extension = {'linux': 'tar.gz', 'windows': 'zip'}[platform]
+          package = Path(f'gleec_wallet_{platform}_{metadata["safe_id"]}.{extension}')
+          if package.is_symlink() or not package.is_file() or package.stat().st_size == 0:
+              raise SystemExit('Expected a non-empty desktop archive')
+          digest = hashlib.sha256(package.read_bytes()).hexdigest()
+          metadata.update(platform=platform, file=package.name, sha256=digest)
+          Path(package.name + '.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          Path(package.name + '.sha256').write_text(f'{digest}  {package.name}\n')
+          PYTHON
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gleec_wallet_${{ matrix.platform }}_${{ steps.vars.outputs.safe_id }}
+          name: desktop-${{ matrix.platform }}-${{ github.run_id }}
           path: gleec_wallet_${{ matrix.platform }}_${{ steps.vars.outputs.safe_id }}.*
           retention-days: 5
           if-no-files-found: error
+          overwrite: true
 
   create_release:
     name: Create Release
     needs: build_desktop
     if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download build artifacts
+      - name: Download Linux build artifact
         uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
+          name: desktop-linux-${{ github.run_id }}
+          path: dist/linux
 
-      - name: Create GitHub release
+      - name: Download Windows build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows-${{ github.run_id }}
+          path: dist/windows
+
+      - name: Validate and publish desktop packages
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.build_type }}_${{ needs.build_desktop.outputs.safe_id }}
-          TITLE: "Gleec Wallet ${{ inputs.build_type }} ${{ inputs.ref }}"
+          BUILD_TYPE: ${{ inputs.build_type }}
+          SOURCE_REF: ${{ inputs.ref }}
         run: |
-          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
-          Automated ${{ inputs.build_type }} build of [`${{ inputs.ref }}`](https://github.com/GLEECBTC/gleec-wallet/tree/${{ needs.build_desktop.outputs.commit_sha }})
+          python3 <<'PYTHON'
+          import hashlib, json, os, re, subprocess, urllib.error, urllib.parse, urllib.request
+          from pathlib import Path
 
-          | | |
-          |---|---|
-          | Source repo | `GLEECBTC/gleec-wallet` |
-          | Ref | `${{ inputs.ref }}` |
-          | Commit | `${{ needs.build_desktop.outputs.commit_sha }}` |
-          | Build type | `${{ inputs.build_type }}` |
-          | Triggered by | @${{ github.actor }} |
-          EOF
+          manifests = []
+          assets = []
+          packages = []
+          build_type = os.environ['BUILD_TYPE']
+          source_ref = os.environ['SOURCE_REF']
+          if build_type not in ('debug', 'release'):
+              raise SystemExit('Invalid build type')
+          for platform, extension in [('linux', 'tar.gz'), ('windows', 'zip')]:
+              root = Path('dist') / platform
+              candidates = list(root.glob('*.json'))
+              if len(candidates) != 1 or candidates[0].is_symlink():
+                  raise SystemExit(f'Expected one {platform} build manifest')
+              manifest = json.loads(candidates[0].read_text())
+              for field in ('source_sha', 'sdk_sha', 'builder_sha'):
+                  if not isinstance(manifest.get(field), str) or not re.fullmatch(r'[0-9a-f]{40}', manifest[field]):
+                      raise SystemExit(f'Invalid {field} in {platform} manifest')
+              if manifest['builder_sha'] != os.environ['GITHUB_SHA']:
+                  raise SystemExit('Artifact was produced by a different workflow revision')
+              if manifest.get('platform') != platform or manifest.get('build_type') != build_type or manifest.get('source_ref') != source_ref:
+                  raise SystemExit('Artifact platform, build type or ref does not match this dispatch')
+              short = manifest.get('short_sha')
+              if not isinstance(short, str) or not re.fullmatch(r'[0-9a-f]{7,40}', short) or not manifest['source_sha'].startswith(short):
+                  raise SystemExit('Invalid short wallet commit')
+              if type(manifest.get('is_tag')) is not bool:
+                  raise SystemExit('Invalid ref kind')
+              safe_id = manifest.get('safe_id')
+              expected_id = re.sub(r'[/\\:*?"<>|~^\s]', '-', source_ref) if manifest['is_tag'] else short
+              if not isinstance(safe_id, str) or not safe_id or safe_id != expected_id or re.search(r'[/\\\s\x00-\x1f\x7f]', safe_id):
+                  raise SystemExit('Invalid or empty release identifier')
+              tag = f'{build_type}_{safe_id}'
+              subprocess.run(['git', 'check-ref-format', 'refs/tags/' + tag], check=True)
+              filename = f'gleec_wallet_{platform}_{safe_id}.{extension}'
+              if manifest.get('file') != filename or candidates[0].name != filename + '.json':
+                  raise SystemExit('Archive or manifest filename does not match its provenance')
+              package = root / filename
+              checksum = root / (filename + '.sha256')
+              if package.is_symlink() or not package.is_file() or package.stat().st_size == 0 or checksum.is_symlink() or not checksum.is_file():
+                  raise SystemExit('Expected regular archive and checksum files')
+              digest = hashlib.sha256(package.read_bytes()).hexdigest()
+              if digest != manifest.get('sha256') or checksum.read_text() != f'{digest}  {filename}\n':
+                  raise SystemExit('Desktop archive checksum verification failed')
+              manifests.append(manifest)
+              assets.extend([package, checksum, candidates[0]])
+              packages.append((package, digest))
+          common = ('source_sha', 'sdk_sha', 'builder_sha', 'source_ref', 'is_tag', 'safe_id', 'build_type', 'short_sha')
+          if any(manifests[0][field] != manifests[1][field] for field in common):
+              raise SystemExit('Linux and Windows were built from different sources or release identifiers')
+          manifest = manifests[0]
+          tag = f'{build_type}_{manifest["safe_id"]}'
+          sha = manifest['source_sha']
+          repo = os.environ['GITHUB_REPOSITORY']
+          api = os.environ['GITHUB_API_URL'] + '/repos/' + repo
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
 
-          (cd dist && sha256sum -- *) | tee "$RUNNER_TEMP/SHA256SUMS"
-          {
-            echo ""
-            echo "### SHA256 checksums"
-            echo '```'
-            cat "$RUNNER_TEMP/SHA256SUMS"
-            echo '```'
-          } >> "$RUNNER_TEMP/notes.md"
+          def request_json(path, missing_ok=False):
+              request = urllib.request.Request(api + path, headers=headers)
+              try:
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  if missing_ok and error.code == 404:
+                      return None
+                  raise
 
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; replacing assets and notes"
-            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"
-          else
-            EXTRA_ARGS=()
-            if [ '${{ inputs.build_type }}' = 'debug' ]; then
-              EXTRA_ARGS+=(--prerelease)
-            else
-              EXTRA_ARGS+=(--latest)
-            fi
-            gh release create "$TAG" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "$TITLE" \
-              --notes-file "$RUNNER_TEMP/notes.md" \
-              "${EXTRA_ARGS[@]}"
-          fi
+          release_path = '/releases/tags/' + urllib.parse.quote(tag, safe='')
+          release = request_json(release_path, missing_ok=True)
+          if release is None:
+              notes = Path(os.environ['RUNNER_TEMP']) / 'desktop-release-notes.md'
+              notes.write_text(
+                  f'Automated {build_type} build of GLEECBTC/gleec-wallet.\n\n'
+                  f'Source: [{sha}](https://github.com/GLEECBTC/gleec-wallet/commit/{sha})\n\n'
+                  f'Linux and Windows archives include SHA-256 checksums and JSON build provenance.\n')
+              result = subprocess.run(['gh', 'release', 'create', tag, '--repo', repo,
+                                       '--target', os.environ['GITHUB_SHA'],
+                                       '--title', f'Gleec Wallet {build_type} {source_ref} ({manifest["short_sha"]})',
+                                       '--notes-file', str(notes),
+                                       '--prerelease' if build_type == 'debug' else '--latest'])
+              # Android/macOS may have created the same release concurrently.
+              release = request_json(release_path, missing_ok=True)
+              if release is None:
+                  raise SystemExit(f'Release creation failed (exit {result.returncode})')
+          if release['draft'] or release['prerelease'] != (build_type == 'debug') or release.get('immutable'):
+              raise SystemExit('Existing release type does not match or assets cannot be updated')
+          body = release.get('body') or ''
+          recorded = re.findall(r'https://github\.com/GLEECBTC/gleec-wallet/(?:tree|commit)/([0-9a-f]{40})', body)
+          recorded += re.findall(r'\|\s*Commit\s*\|\s*`([0-9a-f]{40})`', body)
+          if not recorded or any(value != sha for value in recorded):
+              raise SystemExit('Existing release has missing or conflicting wallet commit provenance')
+          existing = request_json(f"/releases/{release['id']}/assets?per_page=100")
+          # Upload only these validated desktop files; preserve other platform assets and release notes.
+          for asset in assets:
+              expected = 'sha256:' + hashlib.sha256(asset.read_bytes()).hexdigest()
+              previous = next((item for item in existing if item['name'] == asset.name), None)
+              if previous and previous.get('digest') == expected:
+                  print(f'Already published with matching checksum: {asset.name}')
+                  continue
+              subprocess.run(['gh', 'release', 'upload', tag, str(asset), '--repo', repo, '--clobber'], check=True)
+          verify_dir = Path(os.environ['RUNNER_TEMP']) / 'desktop-release-verification'
+          verify_dir.mkdir(exist_ok=True)
+          for package, digest in packages:
+              subprocess.run(['gh', 'release', 'download', tag, '--repo', repo,
+                              '--pattern', package.name, '--dir', str(verify_dir), '--clobber'], check=True)
+              if hashlib.sha256((verify_dir / package.name).read_bytes()).hexdigest() != digest:
+                  raise SystemExit('Published desktop archive checksum differs from the verified artifact')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"### Published desktop packages\n\n[Release {tag}]({release['html_url']})\n\nWallet commit: `{sha}`\n\n")
+              for package, digest in packages:
+                  summary.write(f'File: `{package.name}`; SHA-256: `{digest}`\n\n')
+          print(f"Published and verified: {release['html_url']}")
+          PYTHON
